@@ -1,6 +1,6 @@
 # Debug the app services locally
 
-Start `api`, `agent`, `mcp`, `worker` and `web` yourself, one terminal each, with the debugger already listening. Attach and set breakpoints later, whenever you need to. A service runs as usual until it hits a breakpoint.
+Start `api`, `agent`, `mcp`, `worker` and `web` yourself, with the debugger already listening. Attach and set breakpoints later, whenever you need to. A service runs as usual until it hits a breakpoint.
 
 ## Ports
 
@@ -38,7 +38,19 @@ You need VS Code with the Python Debugger extension, `uv`, Node.js, Docker, and 
 
 ## Start the services
 
-Open one terminal per service **in the repository root**. Start only the ones you need (see [Where to put the first breakpoint](#where-to-put-the-first-breakpoint)).
+Start all five with one command, or open one terminal per service. Run either from **the repository root**.
+
+### All five with one command
+
+In Git Bash:
+
+```bash
+make -j5 api-debug agent-debug mcp-debug worker-debug web
+```
+
+`-j5` runs the five services side by side in one terminal, with their logs mixed together. Then [attach](#attach-and-set-breakpoints) to whichever you need. Ctrl+C stops them all, so to restart one service on its own, use separate terminals instead.
+
+The commands below start one service each. Start only the ones you need (see [Where to put the first breakpoint](#where-to-put-the-first-breakpoint)).
 
 ### PowerShell
 
