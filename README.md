@@ -99,6 +99,8 @@ cd backend; $env:SMART_TUTOR_KEYCLOAK_CLIENT_ID="rag-mcp"; $env:SMART_TUTOR_KEYC
 
 ### Debug the backend
 
+For a step-by-step guide to starting every service by hand and attaching later, including web breakpoints and timeouts while paused, see [Debug the app services locally](docs/runbooks/local-debugging.md).
+
 Backend services run under [debugpy](https://github.com/microsoft/debugpy) on the host, using Option B's ports. Each service's debugger listens on its app port + 10. Stop the plain `make api` (or the Docker container) first, because the debug run takes the same app port.
 
 | Service | App port | Debugger port | Start for attaching |
