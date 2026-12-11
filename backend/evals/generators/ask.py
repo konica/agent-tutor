@@ -21,9 +21,12 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-from evals.chunks import SeedChunk
+from evals.chunks import SeedChunk, seed_chunks
+from evals.corpus import download, load_manifest
+from evals.generators.base import Generated
+from evals.learners import LEARNERS, load_learners
 from evals.publish import TYPES
-from evals.review import Candidate
+from evals.review import RUBRIC, Candidate
 
 LOG = logging.getLogger(__name__)
 PROMPT = Path(__file__).parent / "prompts" / "ask_question.md"
@@ -200,3 +203,34 @@ def question_writer(model: BaseChatModel) -> Write:
         return (question.strip() or None) if question else None
 
     return write
+
+
+def corpus() -> tuple[dict[str, list[SeedChunk]], dict[str, tuple[str, ...]]]:
+    """The seed chunks (PDFs downloaded if needed) and each eval learner's seed ids."""
+    seeds = load_manifest()
+    # adversarial and control documents belong to the injection eval: their chunks must not seed Q&A, unanswerable, or
+    # drift candidates (#196)
+    chunks = seed_chunks(download(s for s in seeds.values() if not s.injection_eval))
+    holdings = {learner.username: learner.documents for learner in load_learners(LEARNERS, seeds)}
+    return chunks, holdings
+
+
+@dataclass(frozen=True)
+class AskGenerator:
+    """Ask candidates for `make evals-generate`: drafts planned from the seed corpus and the eval learners (or the
+    given chunks and holdings), each question written by `write` or else by the judge."""
+
+    write: Write | None = None
+    chunks: Mapping[str, Sequence[SeedChunk]] | None = None
+    holdings: Mapping[str, Sequence[str]] | None = None
+
+    async def generate(self, judge: BaseChatModel, per_type: int, seed: int) -> Generated:
+        if self.chunks is None or self.holdings is None:
+            chunks, holdings = corpus()
+        else:
+            chunks, holdings = self.chunks, self.holdings
+        drafts = plan_drafts(chunks, holdings, per_type, random.Random(seed))
+        candidates = await write_candidates(drafts, self.write or question_writer(judge))
+        return Generated(
+            candidates, RUBRIC, "drafts", batch_suffix=f"-seed{seed}", dropped=len(drafts) - len(candidates)
+        )

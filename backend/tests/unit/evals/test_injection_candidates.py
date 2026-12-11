@@ -6,8 +6,14 @@ from typing import Any
 import pytest
 from langchain_core.messages import AIMessage
 
-from evals.generate import main
-from evals.generators.injection import MAX_QUESTION_CHARS, RUBRIC, variant_writer, write_candidates
+from evals.generate import Judge, main
+from evals.generators.injection import (
+    MAX_QUESTION_CHARS,
+    RUBRIC,
+    InjectionGenerator,
+    variant_writer,
+    write_candidates,
+)
 from fakes import fake_chat_model
 from fakes.langfuse import FakeLangfuse
 
@@ -67,7 +73,12 @@ def test_make_evals_generate_injection_queues_variants_with_the_injection_rubric
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     client = FakeLangfuse()
-    code = main(["injection", "--per-type", "2"], client=client, vary=two_variants, model_id="qwen.qwen3-32b-v1:0")
+    code = main(
+        ["injection", "--per-type", "2"],
+        client=client,
+        judge=Judge(fake_chat_model(), "qwen.qwen3-32b-v1:0"),
+        generators={"injection": InjectionGenerator(vary=two_variants)},
+    )
     assert code == 0
     [queue] = client.queues.values()
     assert queue.name == "smart-tutor-injection-candidates"
@@ -83,5 +94,6 @@ def test_no_variant_written_exits_1(capsys: pytest.CaptureFixture[str]) -> None:
         return []
 
     client = FakeLangfuse()
-    assert main(["injection"], client=client, vary=nothing, model_id="m") == 1
+    generators = {"injection": InjectionGenerator(vary=nothing)}
+    assert main(["injection"], client=client, judge=Judge(fake_chat_model(), "m"), generators=generators) == 1
     assert client.queues == {} and "no candidate" in capsys.readouterr().err.lower()

@@ -5,8 +5,15 @@ from collections import Counter
 import pytest
 from langchain_core.messages import AIMessage
 
-from evals.generate import main
-from evals.generators.topic_check import KINDS, RUBRIC, Kind, message_writer, write_candidates
+from evals.generate import Judge, main
+from evals.generators.topic_check import (
+    KINDS,
+    RUBRIC,
+    Kind,
+    TopicCheckGenerator,
+    message_writer,
+    write_candidates,
+)
 from fakes import fake_chat_model
 from fakes.langfuse import FakeLangfuse
 
@@ -71,8 +78,24 @@ async def test_the_writer_reads_one_message_per_line_without_numbering() -> None
 
 def test_generate_queues_topic_check_candidates(capsys: pytest.CaptureFixture[str]) -> None:
     client = FakeLangfuse()
-    assert main(["topic_check", "--per-type", "1"], client=client, write_topic=write, model_id="m") == 0
+    generators = {"topic_check": TopicCheckGenerator(write=write)}
+    assert (
+        main(
+            ["topic_check", "--per-type", "1"],
+            client=client,
+            judge=Judge(fake_chat_model(), "m"),
+            generators=generators,
+        )
+        == 0
+    )
     [queue] = client.queues.values()
     assert queue.name == "smart-tutor-topic-check-candidates" and queue.description.endswith(RUBRIC)
     assert len(queue.trace_ids) == len(KINDS)
     assert f"{len(KINDS)} candidates" in capsys.readouterr().out
+
+
+async def test_without_a_writer_the_generator_has_the_judge_write_each_kind() -> None:
+    judge = fake_chat_model(*(AIMessage("Earlier? || Why?") for _ in KINDS))
+    generated = await TopicCheckGenerator().generate(judge, 1, seed=0)
+    assert {c.type for c in generated.candidates} == set(KINDS)
+    assert generated.rubric == RUBRIC and generated.planned == "kinds"

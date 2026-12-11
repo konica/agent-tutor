@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 
+from evals.generators.base import Generated
 from evals.review import Candidate
 
 LOG = logging.getLogger(__name__)
@@ -188,3 +189,15 @@ async def write_candidates(per_kind: int, write: Write) -> list[Candidate]:
 
     batches = await asyncio.gather(*(one(kind, spec) for kind, spec in KINDS.items()))
     return [candidate for batch in batches for candidate in batch]
+
+
+@dataclass(frozen=True)
+class TopicCheckGenerator:
+    """topic_check candidates for `make evals-generate DATASET=topic_check`: `per_type` messages of each kind,
+    written by `write` or else by the judge."""
+
+    write: Write | None = None
+
+    async def generate(self, judge: BaseChatModel, per_type: int, seed: int) -> Generated:
+        candidates = await write_candidates(per_type, self.write or message_writer(judge))
+        return Generated(candidates, RUBRIC, "kinds")

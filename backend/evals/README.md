@@ -8,9 +8,9 @@ Datasets live in **Langfuse**, in the `smart-tutor-evals` project (versioned the
 | `seed_corpus/learners.yaml` | The two eval learners and the seed documents in each library |
 | `corpus.py` | Downloads the seed PDFs into `data/seed_corpus/` and checks each against the manifest's SHA-256 |
 | `learners.py` | Loads the eval learners' libraries through the upload path (see "Eval learners") |
-| `generators/` | Candidate generators; `ask.py` writes Q&A and decline candidates of eight question types from seed chunks (judge model), `prompts/` holds its prompt; `injection.py` builds `datasets/injection.yaml` from the taxonomy and writes variants of its seeds (see "Injection eval") |
+| `generators/` | Candidate generators, one per dataset behind the `Generator` protocol (`base.py`): each plans its candidates and builds its writer from the judge model. `ask.py` (`AskGenerator`) writes Q&A and decline candidates of eight question types from seed chunks, `prompts/` holds its prompt; `injection.py` (`InjectionGenerator`) builds `datasets/injection.yaml` from the taxonomy and writes variants of its seeds (see "Injection eval"); `topic_check.py` (`TopicCheckGenerator`) writes learner messages of each kind |
 | `chunks.py` | Seed PDFs cut into the worker's chunks, ids `<seed id>:<seq>` |
-| `generate.py` | `make evals-generate` → candidates in the annotation queue |
+| `generate.py` | `make evals-generate` → candidates in the annotation queue; only the hub: runs the dataset's generator (`GENERATORS`) with the judge and queues what it proposes. A new dataset adds a generator there |
 | `review.py` | The annotation queue in Langfuse: candidates as OpenTelemetry root spans (v4 has no trace-create endpoint), the `accepted` score config, accepted items read back |
 | `publish.py` | `make evals-publish` → next `smoke`/`full` versions in Langfuse |
 | `langfuse_client.py` | The one seam to Langfuse (`LangfuseClient`, implemented on the Langfuse SDK; tests use `tests/fakes/langfuse.py`): add a call here, never import the SDK elsewhere |

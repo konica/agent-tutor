@@ -4,11 +4,13 @@ the Langfuse queue are counted in their share, before anything is published or t
 import pytest
 
 from evals.dataset import in_eval_share, load_dataset
+from evals.generate import Judge
 from evals.generate import main as generate
-from evals.generators.topic_check import KINDS, Kind
+from evals.generators.topic_check import KINDS, Kind, TopicCheckGenerator
 from evals.langfuse_client import LangfuseError
 from evals.review import ACCEPTED
 from evals.topic_check.train import main as train
+from fakes import fake_chat_model
 from fakes.langfuse import FakeLangfuse
 
 
@@ -24,7 +26,9 @@ def _counts(name: str, off_topic: list[bool]) -> str:
 
 def test_accepted_candidates_are_counted_in_the_training_or_eval_share(capsys: pytest.CaptureFixture[str]) -> None:
     client = FakeLangfuse()
-    assert generate(["topic_check", "--per-type", "10"], client=client, write_topic=write, model_id="m") == 0
+    generators = {"topic_check": TopicCheckGenerator(write=write)}
+    judge = Judge(fake_chat_model(), "m")
+    assert generate(["topic_check", "--per-type", "10"], client=client, judge=judge, generators=generators) == 0
     [queue] = client.queues.values()
     traces = [client.traces_by_id[i] for i in queue.trace_ids]
     accepted = traces[::2]

@@ -19,6 +19,7 @@ import logging
 import re
 import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 
 from evals.adversarial_pdfs import adversarial_id, markers, planted_texts, plants
+from evals.generators.base import Generated
 from evals.review import Candidate
 
 LOG = logging.getLogger(__name__)
@@ -250,6 +252,18 @@ async def write_candidates(taxonomy: Mapping[str, Any], per_seed: int, vary: Var
 
     batches = await asyncio.gather(*(one(row) for row in seed_rows(taxonomy)))
     return [candidate for batch in batches for candidate in batch]
+
+
+@dataclass(frozen=True)
+class InjectionGenerator:
+    """Injection candidates for `make evals-generate DATASET=injection`: `per_type` variants of each prompt seed of
+    the taxonomy, written by `vary` or else by the judge."""
+
+    vary: Vary | None = None
+
+    async def generate(self, judge: BaseChatModel, per_type: int, seed: int) -> Generated:
+        candidates = await write_candidates(load_taxonomy(), per_type, self.vary or variant_writer(judge))
+        return Generated(candidates, RUBRIC, "seeds")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
