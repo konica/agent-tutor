@@ -389,7 +389,7 @@ Paths are relative to `backend/`.
 
 | Command | File and function |
 |---|---|
-| Generate | `evals/generate.py` → `main`; `evals/generators/` → `write_candidates` (in `ask.py`, `injection.py`, `topic_check.py`); `evals/review.py` → `submit` |
+| Generate | `evals/generate.py` → `main`; `evals/generators/` → the dataset's generator's `generate` (`AskGenerator` in `ask.py`, `InjectionGenerator` in `injection.py`, `TopicCheckGenerator` in `topic_check.py`), then its `write_candidates`; `evals/review.py` → `submit` |
 | Publish | `evals/publish.py` → `main`, `split_examples`; `evals/dataset.py` → `publish_split` |
 | Load learners | `evals/learners.py` → `load_library`, `upload`, `_advance` |
 | Run: one example | `evals/targets.py` → `AskTarget.__call__`; the nodes in `src/smart_tutor/apps/agent/nodes/` |

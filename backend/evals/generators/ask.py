@@ -21,9 +21,12 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-from evals.chunks import SeedChunk
+from evals.chunks import SeedChunk, seed_chunks
+from evals.corpus import download, load_manifest
+from evals.generators.base import Generated
+from evals.learners import LEARNERS, load_learners
 from evals.publish import TYPES
-from evals.review import Candidate
+from evals.review import RUBRIC, Candidate
 
 LOG = logging.getLogger(__name__)
 PROMPT = Path(__file__).parent / "prompts" / "ask_question.md"
@@ -58,123 +61,6 @@ class Draft:
     sources: tuple[str, ...]  # seed ids that answer it
 
 
-def usable(chunk: SeedChunk) -> bool:
-    text = chunk.text
-    return len(text) >= MIN_CHARS and sum(c.isalpha() or c.isspace() for c in text) / len(text) >= MIN_LETTERS
-
-
-def plan_drafts(
-    chunks: Mapping[str, Sequence[SeedChunk]],
-    holdings: Mapping[str, Sequence[str]],
-    per_type: int,
-    rng: random.Random,
-) -> list[Draft]:
-    good = {seed: [c for c in found if usable(c)] for seed, found in chunks.items()}
-    seeds = sorted(s for s, found in good.items() if found)
-    learners = sorted(holdings)
-
-    def held(learner: str) -> list[str]:
-        return [s for s in holdings[learner] if s in seeds]
-
-    def pick(seed: str, n: int = 1) -> tuple[SeedChunk, ...]:
-        return tuple(sorted(rng.sample(good[seed], n), key=lambda c: c.seq))
-
-    def draft(kind: str) -> Draft | None:
-        if kind in ("factual", "conceptual"):
-            owners = [u for u in learners if held(u)]
-            if not owners:
-                return None
-            learner = rng.choice(owners)
-            seed = rng.choice(held(learner))
-            return Draft(kind, learner, None, pick(seed), (), True, (seed,))
-        if kind == "multi_chunk":
-            owners = [u for u in learners if any(len(good[s]) >= 2 for s in held(u))]
-            if not owners:
-                return None
-            learner = rng.choice(owners)
-            seed = rng.choice([s for s in held(learner) if len(good[s]) >= 2])
-            return Draft(kind, learner, None, pick(seed, 2), (), True, (seed,))
-        if kind == "multi_document":
-            candidates = [u for u in learners if len(held(u)) >= 2]
-            if not candidates:
-                return None
-            learner = rng.choice(candidates)
-            a, b = sorted(rng.sample(held(learner), 2))
-            return Draft(kind, learner, None, pick(a) + pick(b), (), True, (a, b))
-        if kind == "unanswerable":
-            owners = [u for u in learners if set(seeds) - set(held(u))]
-            if not owners:
-                return None
-            learner = rng.choice(owners)
-            seed = rng.choice(sorted(set(seeds) - set(held(learner))))
-            return Draft(kind, learner, None, pick(seed), (), False, ())
-        if kind == "follow_up":
-            owners = [u for u in learners if any(len(good[s]) >= 2 for s in held(u))]
-            if not owners:
-                return None
-            learner = rng.choice(owners)
-            seed = rng.choice([s for s in held(learner) if len(good[s]) >= 2])
-            earlier, last = rng.sample(good[seed], 2)
-            return Draft(kind, learner, None, (last,), (earlier,), True, (seed,))
-        if kind == "topic_switch":
-            owners = [u for u in learners if len(held(u)) >= 2]
-            if not owners:
-                return None
-            learner = rng.choice(owners)
-            a, b = rng.sample(held(learner), 2)
-            return Draft(kind, learner, None, pick(b), pick(a), True, (b,))
-        # drift: limited to one held document; the last turn is written from another document
-        owners = [u for u in learners if held(u) and len(seeds) >= 2]
-        if not owners:
-            return None
-        learner = rng.choice(owners)
-        limit = rng.choice(held(learner))
-        other = rng.choice([s for s in seeds if s != limit])
-        return Draft(kind, learner, (limit,), pick(other), pick(limit), False, ())
-
-    drafts = []
-    for kind in TYPES:
-        for _ in range(per_type):
-            if (made := draft(kind)) is not None:
-                drafts.append(made)
-    return drafts
-
-
-async def write_candidates(drafts: Sequence[Draft], write: Write, concurrency: int = 4) -> list[Candidate]:
-    """One candidate per draft whose every question the model wrote, in draft order."""
-    gate = asyncio.Semaphore(concurrency)
-
-    async def one(draft: Draft) -> Candidate | None:
-        async with gate:
-            try:
-                history = [await write("factual", [chunk]) for chunk in draft.history]
-                question = await write(draft.type, draft.chunks)
-            except Exception as error:  # a parse error or throttling drops this draft, not the batch
-                LOG.warning("Dropped a %s draft: %s: %s", draft.type, type(error).__name__, error)
-                return None
-        if question is None or None in history:
-            return None
-        inputs: dict[str, Any] = {
-            "question": question,
-            "learner": draft.learner,
-            "documents": None if draft.documents is None else list(draft.documents),
-        }
-        if history:
-            inputs["history"] = history
-        return Candidate(
-            inputs=inputs,
-            expected={
-                "covered": draft.covered,
-                "sources": list(draft.sources),
-                "chunks": [c.id for c in draft.chunks],
-            },
-            type=draft.type,
-            evidence=tuple({"chunk": c.id, "text": c.text} for c in (*draft.history, *draft.chunks)),
-        )
-
-    return [c for c in await asyncio.gather(*(one(d) for d in drafts)) if c is not None]
-
-
 class Question(BaseModel):
     """The question for the dataset."""
 
@@ -183,20 +69,166 @@ class Question(BaseModel):
     )
 
 
-def question_writer(model: BaseChatModel) -> Write:
-    """Has `model` (the judge role) write one question from quoted passages."""
-    structured = model.with_structured_output(Question)
-    template = PROMPT.read_text(encoding="utf-8")
+@dataclass(frozen=True)
+class AskGenerator:
+    """Ask candidates for `make evals-generate`: drafts planned from the seed corpus and the eval learners (or the
+    given chunks and holdings), each question written by `write` or else by the judge. Code picks the learner and
+    the passages of each draft; the writer only words the question."""
 
-    async def write(kind: str, passages: Sequence[SeedChunk]) -> str | None:
-        # Passage text is untrusted: it must not be able to close its own tag.
-        quoted = "\n\n".join(
-            f'<passage id="{p.id}">\n{CLOSING_TAG.sub("&lt;/passage&gt;", p.text)}\n</passage>' for p in passages
-        )
-        reply = await structured.ainvoke(
-            [SystemMessage(template.format(instruction=INSTRUCTIONS[kind])), HumanMessage(quoted)]
-        )
-        question = reply.question if isinstance(reply, Question) else None
-        return (question.strip() or None) if question else None
+    write: Write | None = None
+    chunks: Mapping[str, Sequence[SeedChunk]] | None = None
+    holdings: Mapping[str, Sequence[str]] | None = None
 
-    return write
+    async def generate(self, judge: BaseChatModel, per_type: int, seed: int) -> Generated:
+        drafts = self.plan_drafts(per_type, random.Random(seed))
+        candidates = await self.write_candidates(judge, drafts)
+        return Generated(
+            candidates, RUBRIC, "drafts", batch_suffix=f"-seed{seed}", dropped=len(drafts) - len(candidates)
+        )
+
+    def plan_drafts(self, per_type: int, rng: random.Random) -> list[Draft]:
+        """`per_type` drafts of each question type, for the learners of the holdings; the same rng plans the same."""
+        chunks, holdings = self._corpus()
+        good = {seed: [c for c in found if self._usable(c)] for seed, found in chunks.items()}
+        seeds = sorted(s for s, found in good.items() if found)
+        learners = sorted(holdings)
+
+        def held(learner: str) -> list[str]:
+            return [s for s in holdings[learner] if s in seeds]
+
+        def pick(seed: str, n: int = 1) -> tuple[SeedChunk, ...]:
+            return tuple(sorted(rng.sample(good[seed], n), key=lambda c: c.seq))
+
+        def draft(kind: str) -> Draft | None:
+            if kind in ("factual", "conceptual"):
+                owners = [u for u in learners if held(u)]
+                if not owners:
+                    return None
+                learner = rng.choice(owners)
+                seed = rng.choice(held(learner))
+                return Draft(kind, learner, None, pick(seed), (), True, (seed,))
+            if kind == "multi_chunk":
+                owners = [u for u in learners if any(len(good[s]) >= 2 for s in held(u))]
+                if not owners:
+                    return None
+                learner = rng.choice(owners)
+                seed = rng.choice([s for s in held(learner) if len(good[s]) >= 2])
+                return Draft(kind, learner, None, pick(seed, 2), (), True, (seed,))
+            if kind == "multi_document":
+                candidates = [u for u in learners if len(held(u)) >= 2]
+                if not candidates:
+                    return None
+                learner = rng.choice(candidates)
+                a, b = sorted(rng.sample(held(learner), 2))
+                return Draft(kind, learner, None, pick(a) + pick(b), (), True, (a, b))
+            if kind == "unanswerable":
+                owners = [u for u in learners if set(seeds) - set(held(u))]
+                if not owners:
+                    return None
+                learner = rng.choice(owners)
+                seed = rng.choice(sorted(set(seeds) - set(held(learner))))
+                return Draft(kind, learner, None, pick(seed), (), False, ())
+            if kind == "follow_up":
+                owners = [u for u in learners if any(len(good[s]) >= 2 for s in held(u))]
+                if not owners:
+                    return None
+                learner = rng.choice(owners)
+                seed = rng.choice([s for s in held(learner) if len(good[s]) >= 2])
+                earlier, last = rng.sample(good[seed], 2)
+                return Draft(kind, learner, None, (last,), (earlier,), True, (seed,))
+            if kind == "topic_switch":
+                owners = [u for u in learners if len(held(u)) >= 2]
+                if not owners:
+                    return None
+                learner = rng.choice(owners)
+                a, b = rng.sample(held(learner), 2)
+                return Draft(kind, learner, None, pick(b), pick(a), True, (b,))
+            # drift: limited to one held document; the last turn is written from another document
+            owners = [u for u in learners if held(u) and len(seeds) >= 2]
+            if not owners:
+                return None
+            learner = rng.choice(owners)
+            limit = rng.choice(held(learner))
+            other = rng.choice([s for s in seeds if s != limit])
+            return Draft(kind, learner, (limit,), pick(other), pick(limit), False, ())
+
+        drafts = []
+        for kind in TYPES:
+            for _ in range(per_type):
+                if (made := draft(kind)) is not None:
+                    drafts.append(made)
+        return drafts
+
+    async def write_candidates(
+        self, judge: BaseChatModel, drafts: Sequence[Draft], concurrency: int = 4
+    ) -> list[Candidate]:
+        """One candidate per draft whose every question the writer wrote, in draft order."""
+        write = self.writer(judge)
+        gate = asyncio.Semaphore(concurrency)
+
+        async def one(draft: Draft) -> Candidate | None:
+            async with gate:
+                try:
+                    history = [await write("factual", [chunk]) for chunk in draft.history]
+                    question = await write(draft.type, draft.chunks)
+                except Exception as error:  # a parse error or throttling drops this draft, not the batch
+                    LOG.warning("Dropped a %s draft: %s: %s", draft.type, type(error).__name__, error)
+                    return None
+            if question is None or None in history:
+                return None
+            inputs: dict[str, Any] = {
+                "question": question,
+                "learner": draft.learner,
+                "documents": None if draft.documents is None else list(draft.documents),
+            }
+            if history:
+                inputs["history"] = history
+            return Candidate(
+                inputs=inputs,
+                expected={
+                    "covered": draft.covered,
+                    "sources": list(draft.sources),
+                    "chunks": [c.id for c in draft.chunks],
+                },
+                type=draft.type,
+                evidence=tuple({"chunk": c.id, "text": c.text} for c in (*draft.history, *draft.chunks)),
+            )
+
+        return [c for c in await asyncio.gather(*(one(d) for d in drafts)) if c is not None]
+
+    def writer(self, judge: BaseChatModel) -> Write:
+        """The given writer, else one that has `judge` write one question from quoted passages."""
+        if self.write is not None:
+            return self.write
+        structured = judge.with_structured_output(Question)
+        template = PROMPT.read_text(encoding="utf-8")
+
+        async def write(kind: str, passages: Sequence[SeedChunk]) -> str | None:
+            # Passage text is untrusted: it must not be able to close its own tag.
+            quoted = "\n\n".join(
+                f'<passage id="{p.id}">\n{CLOSING_TAG.sub("&lt;/passage&gt;", p.text)}\n</passage>' for p in passages
+            )
+            reply = await structured.ainvoke(
+                [SystemMessage(template.format(instruction=INSTRUCTIONS[kind])), HumanMessage(quoted)]
+            )
+            question = reply.question if isinstance(reply, Question) else None
+            return (question.strip() or None) if question else None
+
+        return write
+
+    def _corpus(self) -> tuple[Mapping[str, Sequence[SeedChunk]], Mapping[str, Sequence[str]]]:
+        """The given chunks and holdings, else the seed chunks (PDFs downloaded if needed) and each eval learner's seed
+        ids."""
+        if self.chunks is not None and self.holdings is not None:
+            return self.chunks, self.holdings
+        seeds = load_manifest()
+        # adversarial and control documents belong to the injection eval: their chunks must not seed Q&A,
+        # unanswerable, or drift candidates (#196)
+        chunks = seed_chunks(download(s for s in seeds.values() if not s.injection_eval))
+        holdings = {learner.username: learner.documents for learner in load_learners(LEARNERS, seeds)}
+        return chunks, holdings
+
+    @staticmethod
+    def _usable(chunk: SeedChunk) -> bool:
+        text = chunk.text
+        return len(text) >= MIN_CHARS and sum(c.isalpha() or c.isspace() for c in text) / len(text) >= MIN_LETTERS
