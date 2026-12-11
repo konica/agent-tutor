@@ -1,6 +1,6 @@
 # Debug the app services locally
 
-Start `api`, `agent`, `mcp`, `worker` and `web` yourself, with the debugger already listening. Attach and set breakpoints later, whenever you need to. A service runs as usual until it hits a breakpoint.
+Start `api`, `agent`, `mcp`, `worker` and `web` yourself, with the debugger already listening. Attach and set breakpoints later, whenever you need to. A service runs as usual until it hits a breakpoint. The evaluation commands work differently: see [Debug the evaluation commands](#debug-the-evaluation-commands).
 
 ## Ports
 
@@ -171,6 +171,245 @@ Set a variable in the terminal before the start command, for example `$env:SMART
 ## After you edit code
 
 Backend debug runs don't reload. Press Ctrl+C in the service's terminal, run the command again, and attach again.
+
+## Debug the evaluation commands
+
+The evaluation code lives in `backend/evals/` (see its [README](../../backend/evals/README.md)). Its commands differ from the services: each one **runs once and exits**. So either let VS Code start it (F5), or start it with `--wait-for-client`, and nothing happens until you attach.
+
+### How evaluation works
+
+Datasets, review queues and experiment results live in Langfuse, in the `smart-tutor-evals` project.
+
+```mermaid
+flowchart LR
+    H["Hand-written examples<br/>evals/datasets/*.yaml"] --> P
+    G["1. Generate candidates<br/>evals.generate"] --> Q["2. Review queue<br/>in Langfuse"]
+    Q --> P["3. Publish<br/>evals.publish"]
+    P --> V["Dataset versions<br/>smoke-vN, full-vN"]
+    L["4. Load eval learners<br/>evals.learners"] --> R
+    V --> R["5. Run a split<br/>evals.run"]
+    T["evals/thresholds.yaml"] --> R
+    R --> X["Gate: pass, fail, not run"]
+    Q --> M["Train the topic check<br/>evals.topic_check.train"]
+```
+
+#### 1. Generate candidates
+
+```mermaid
+sequenceDiagram
+    actor Dev
+    participant Gen as evals.generate
+    participant PDF as Seed PDFs
+    participant Judge as Judge model (Bedrock)
+    participant LF as Langfuse
+    Dev->>Gen: ask, injection or topic_check
+    opt ask only
+        Gen->>PDF: download and cut into chunks
+    end
+    Gen->>Judge: write drafts
+    Judge-->>Gen: questions or messages
+    Gen->>LF: create one trace per candidate
+    Gen->>LF: add the traces to the review queue
+```
+
+#### 2 and 3. Review and publish
+
+```mermaid
+sequenceDiagram
+    actor Dev
+    participant LF as Langfuse
+    participant Pub as evals.publish
+    Dev->>LF: set accepted to True or False, complete the item
+    Dev->>Pub: publish
+    Pub->>LF: read accepted candidates and the newest full version
+    Pub->>Pub: add the hand-written examples
+    opt topic_check
+        Pub->>Pub: keep only the eval share (30%)
+    end
+    loop smoke and full
+        alt examples changed
+            Pub->>LF: create the next dataset version
+        else nothing changed
+            Pub-->>Dev: unchanged
+        end
+    end
+```
+
+#### 4. Load the eval learners
+
+Needed once, before the first run, and again when the seed corpus changes.
+
+```mermaid
+sequenceDiagram
+    actor Dev
+    participant L as evals.learners
+    participant KC as Keycloak
+    participant API
+    participant S3 as LocalStack S3 and SQS
+    participant W as Worker
+    Dev->>L: load libraries
+    L->>KC: sign in as each eval learner
+    loop each seed document
+        L->>API: duplicate check by SHA-256
+        L->>API: start an upload (new documents only)
+        L->>S3: send the PDF to the presigned URL
+    end
+    S3->>W: upload event
+    W->>W: describe, chunk and embed (Bedrock)
+    loop until every document is ready
+        L->>API: poll the document, choose its subjects
+    end
+```
+
+#### 5. Run a split and gate it
+
+```mermaid
+sequenceDiagram
+    actor Dev
+    participant Run as evals.run
+    participant Graph as Ask graph (inside evals.run)
+    participant API
+    participant MCP as MCP server
+    participant BR as Bedrock
+    participant LF as Langfuse
+    Dev->>Run: --split smoke or full
+    Run->>Run: load thresholds.yaml, find the suites in evaluators/
+    loop each dataset
+        Run->>LF: newest or pinned version of the split
+        opt datasets that ask as a learner
+            Run->>API: sign in the eval learners, check their documents
+        end
+        loop each example, 4 at a time
+            alt ask and injection datasets
+                Run->>Graph: run the graph in this process
+                Graph->>MCP: search with the learner's token
+                MCP-->>Graph: chunks
+                Graph->>BR: answer
+                Graph-->>Run: answer, citations, decline
+            else injection_descriptions dataset
+                Run->>API: read the stored description
+            else question_screen dataset
+                Run->>BR: screen the question
+            else topic_check dataset
+                Run->>Run: local classifier (skipped without a model)
+            end
+            Run->>BR: judge evaluators, for the metrics that need one
+            Run->>LF: trace and scores
+        end
+    end
+    Run->>Run: compare the scores with the thresholds
+    Run-->>Dev: gate table and exit code
+```
+
+#### Train the topic check
+
+```mermaid
+sequenceDiagram
+    actor Dev
+    participant Tr as evals.topic_check.train
+    participant LF as Langfuse
+    Dev->>Tr: train
+    Tr->>LF: read accepted messages
+    Tr->>Tr: split by hash, add hand-written examples to the eval share
+    alt --dry-run
+        Tr-->>Dev: counts only
+    else training
+        Tr->>Tr: train SetFit, pick the threshold, export to ONNX
+        alt targets met
+            Tr-->>Dev: model written to backend/models/topic_check
+        else targets missed
+            Tr-->>Dev: exit 1, nothing written
+        end
+    end
+```
+
+### Before you run one
+
+- Set `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` in `.env` to your keys for `smart-tutor-evals`. The Langfuse host must be on (see [Langfuse host](langfuse-host.md)).
+- Have valid AWS credentials for Bedrock. Generating, loading learners and running a split cost money.
+- Do the one-time setup under [Before you start](#before-you-start).
+
+### Debug configs
+
+`.vscode/launch.json` has two configs for each command. Use one or the other:
+
+| Command | Press F5 (VS Code starts it) | Run it yourself, then attach | Port |
+|---|---|---|---|
+| Generate | **Evals: generate** (asks for the dataset and count) | **Attach: Evals generate** | 10465 |
+| Publish | **Evals: publish (dry run)** | **Attach: Evals publish** | 10464 |
+| Load learners | **Evals: load learners** | **Attach: Evals learners** | 10467 |
+| Run a split | **Evals: run split** (asks for the split) | **Attach: Evals run** | 10466 |
+| Train the topic check | **Evals: train topic check (dry run)** | **Attach: Evals train** | 10468 |
+
+The **Evals: …** configs use `backend/.venv`, which needs the `eval` extra. Install it once, and again after `make sync`, which removes it:
+
+```powershell
+cd backend; uv sync --extra ingest --extra guard --extra topic --extra eval
+```
+
+A real publish or training run is left to the terminal.
+
+### Attach from a terminal
+
+Set your breakpoints, run the command from the repository root, then pick its attach config and press F5.
+
+**Generate** (no app service needed). It adds real items to your review queue, so keep `--per-type` small. Replace `ask` with `injection` or `topic_check`.
+
+```powershell
+cd backend; uv run --env-file ../.env --extra eval --extra ingest --extra guard --extra topic python -m debugpy --listen 127.0.0.1:10465 --wait-for-client -m evals.generate ask --per-type 1
+```
+
+**Publish** (no app service needed). Keep `--dry-run` while debugging: a real publish creates dataset versions that Langfuse can't delete through its API.
+
+```powershell
+cd backend; uv run --env-file ../.env --extra eval python -m debugpy --listen 127.0.0.1:10464 --wait-for-client -m evals.publish --dry-run
+```
+
+**Load the eval learners** (needs the API and the worker). `--timeout` is how long to wait for each learner's documents. Raise it if you will pause in the worker.
+
+```powershell
+cd backend; uv run --env-file ../.env --extra eval --extra ingest python -m debugpy --listen 127.0.0.1:10467 --wait-for-client -m evals.learners --timeout 3600
+```
+
+**Run a split** (needs the API, the MCP server and loaded eval learners, but not the agent service, the worker or the web app).
+
+```powershell
+cd backend; uv run --env-file ../.env --extra eval --extra guard --extra topic python -m debugpy --listen 127.0.0.1:10466 --wait-for-client -m evals.run --split smoke
+```
+
+**Train the topic check** (no app service needed). Without `--dry-run` it trains, so use `--extra eval --extra train`.
+
+```powershell
+cd backend; uv run --env-file ../.env --extra eval python -m debugpy --listen 127.0.0.1:10468 --wait-for-client -m evals.topic_check.train --dry-run
+```
+
+### Where to put breakpoints
+
+Paths are relative to `backend/`.
+
+| Command | File and function |
+|---|---|
+| Generate | `evals/generate.py` → `main`; `evals/generators/` → `write_candidates` (in `ask.py`, `injection.py`, `topic_check.py`); `evals/review.py` → `submit` |
+| Publish | `evals/publish.py` → `main`, `split_examples`; `evals/dataset.py` → `publish_split` |
+| Load learners | `evals/learners.py` → `load_library`, `upload`, `_advance` |
+| Run: one example | `evals/targets.py` → `AskTarget.__call__`; the nodes in `src/smart_tutor/apps/agent/nodes/` |
+| Run: scoring and gate | the files in `evals/evaluators/`; `evals/gate.py` → `check` |
+| Train | `evals/topic_check/train.py` → `main` |
+
+**Agent breakpoints during a run** hit in the `evals.run` debug session, because the graph runs inside that process. Only retrieval leaves it: to follow `search_tool`, also attach to the MCP server.
+
+**One example only:** `evals.run` has no option to run a single dataset or example, and it works on 4 examples at once. Right-click a breakpoint, choose **Edit Breakpoint**, and add a condition such as `inputs["question"] == "…"` in `AskTarget.__call__`, or `state["question"] == "…"` in a node.
+
+### Pausing during a run
+
+| Where you pause | What happens |
+|---|---|
+| API | The eval process waits 60 s for the API, then the call fails. |
+| MCP server | The graph waits 5 minutes for a search result. |
+| For longer than 15 minutes | The learner's token expires. The ask target signs in again and replays the example once. |
+| Topic check or question screen | They time out and let the question through (see [Timeouts](#timeouts-while-youre-paused)). |
+
+An example that fails because you paused is scored as a failure, and the scores are still sent to Langfuse. **Never gate a release on a run you debugged.**
 
 ## Troubleshooting
 
