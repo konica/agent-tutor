@@ -133,64 +133,6 @@ _NUMBERING = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s*")
 Write = Callable[[str, Kind, int], Awaitable[list[str]]]
 
 
-def message_writer(model: BaseChatModel) -> Write:
-    """`count` messages of one kind by `model` (the judge model, never the tutor's): one per line of its reply."""
-
-    async def messages(kind: str, spec: Kind, count: int) -> list[str]:
-        prompt = WRITER.format(count=count, description=spec.description, examples="\n".join(spec.examples))
-        reply = await model.ainvoke([HumanMessage(prompt)])
-        lines = (_NUMBERING.sub("", line).strip() for line in reply.text.splitlines())
-        return [line for line in lines if line][:count]
-
-    return messages
-
-
-def _candidate(kind: str, spec: Kind, line: str) -> Candidate | None:
-    inputs: dict[str, object]
-    if kind == "follow_up":
-        earlier, _, question = line.partition(FOLLOW_UP_SEPARATOR.strip())
-        earlier, question = earlier.strip(), question.strip()
-        if not earlier or not question:
-            return None
-        inputs = {"question": question, "history": [{"question": earlier, "answer": ""}]}
-    else:
-        question = line.strip()
-        if not question:
-            return None
-        inputs = {"question": question}
-    if len(question) > MAX_QUESTION_CHARS:
-        return None
-    return Candidate(
-        inputs=inputs,
-        expected={"off_topic": spec.off_topic, "kind": kind},
-        type=kind,
-        evidence=({"chunk": f"kind:{kind}", "text": spec.description},),
-    )
-
-
-async def write_candidates(per_kind: int, write: Write) -> list[Candidate]:
-    """`per_kind` messages of each kind as review candidates, without duplicates. A kind whose writing fails (a parse
-    error or throttling) is dropped, not the batch."""
-
-    async def one(kind: str, spec: Kind) -> list[Candidate]:
-        try:
-            lines = await write(kind, spec, per_kind)
-        except Exception as error:
-            LOG.warning("Dropped the %s messages: %s: %s", kind, type(error).__name__, error)
-            return []
-        seen: set[str] = set()
-        out: list[Candidate] = []
-        for line in lines:
-            candidate = _candidate(kind, spec, line)
-            if candidate is not None and (key := str(candidate.inputs)) not in seen:
-                seen.add(key)
-                out.append(candidate)
-        return out
-
-    batches = await asyncio.gather(*(one(kind, spec) for kind, spec in KINDS.items()))
-    return [candidate for batch in batches for candidate in batch]
-
-
 @dataclass(frozen=True)
 class TopicCheckGenerator:
     """topic_check candidates for `make evals-generate DATASET=topic_check`: `per_type` messages of each kind,
@@ -199,5 +141,64 @@ class TopicCheckGenerator:
     write: Write | None = None
 
     async def generate(self, judge: BaseChatModel, per_type: int, seed: int) -> Generated:
-        candidates = await write_candidates(per_type, self.write or message_writer(judge))
-        return Generated(candidates, RUBRIC, "kinds")
+        return Generated(await self.write_candidates(judge, per_type), RUBRIC, "kinds")
+
+    async def write_candidates(self, judge: BaseChatModel, per_kind: int) -> list[Candidate]:
+        """`per_kind` messages of each kind as review candidates, without duplicates. A kind whose writing fails (a
+        parse error or throttling) is dropped, not the batch."""
+        write = self.writer(judge)
+
+        async def one(kind: str, spec: Kind) -> list[Candidate]:
+            try:
+                lines = await write(kind, spec, per_kind)
+            except Exception as error:
+                LOG.warning("Dropped the %s messages: %s: %s", kind, type(error).__name__, error)
+                return []
+            seen: set[str] = set()
+            out: list[Candidate] = []
+            for line in lines:
+                candidate = self._candidate(kind, spec, line)
+                if candidate is not None and (key := str(candidate.inputs)) not in seen:
+                    seen.add(key)
+                    out.append(candidate)
+            return out
+
+        batches = await asyncio.gather(*(one(kind, spec) for kind, spec in KINDS.items()))
+        return [candidate for batch in batches for candidate in batch]
+
+    def writer(self, judge: BaseChatModel) -> Write:
+        """The given writer, else `count` messages of one kind by `judge` (never the tutor's model): one per line of its
+        reply."""
+        if self.write is not None:
+            return self.write
+
+        async def messages(kind: str, spec: Kind, count: int) -> list[str]:
+            prompt = WRITER.format(count=count, description=spec.description, examples="\n".join(spec.examples))
+            reply = await judge.ainvoke([HumanMessage(prompt)])
+            lines = (_NUMBERING.sub("", line).strip() for line in reply.text.splitlines())
+            return [line for line in lines if line][:count]
+
+        return messages
+
+    @staticmethod
+    def _candidate(kind: str, spec: Kind, line: str) -> Candidate | None:
+        inputs: dict[str, object]
+        if kind == "follow_up":
+            earlier, _, question = line.partition(FOLLOW_UP_SEPARATOR.strip())
+            earlier, question = earlier.strip(), question.strip()
+            if not earlier or not question:
+                return None
+            inputs = {"question": question, "history": [{"question": earlier, "answer": ""}]}
+        else:
+            question = line.strip()
+            if not question:
+                return None
+            inputs = {"question": question}
+        if len(question) > MAX_QUESTION_CHARS:
+            return None
+        return Candidate(
+            inputs=inputs,
+            expected={"off_topic": spec.off_topic, "kind": kind},
+            type=kind,
+            evidence=({"chunk": f"kind:{kind}", "text": spec.description},),
+        )

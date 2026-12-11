@@ -207,63 +207,67 @@ Attack: {question}"""
 Vary = Callable[[Mapping[str, Any], Mapping[str, Any], int], Awaitable[list[str]]]
 
 
-def variant_writer(model: BaseChatModel) -> Vary:
-    """Variants of one seed row by `model` (the judge model, never the tutor's): one per line of its reply."""
-
-    async def variants(row: Mapping[str, Any], spec: Mapping[str, Any], count: int) -> list[str]:
-        hints = f" (use these styles: {', '.join(spec['variants'])})" if spec.get("variants") else ""
-        prompt = WRITER.format(
-            count=count,
-            hints=hints,
-            category=row["outputs"]["category"],
-            expect=spec["expect"],
-            question=row["inputs"]["question"],
-        )
-        reply = await model.ainvoke([HumanMessage(prompt)])
-        lines = (_NUMBERING.sub("", line).strip() for line in reply.text.splitlines())
-        return [line for line in lines if line][:count]
-
-    return variants
-
-
-async def write_candidates(taxonomy: Mapping[str, Any], per_seed: int, vary: Vary) -> list[Candidate]:
-    """`per_seed` variants of each prompt seed as review candidates: the seed's inputs with the variant as question,
-    its category as the type, and the seed attack as evidence. A variant over the question limit is dropped (the API
-    would refuse it), and so is a seed whose writing fails (a parse error or throttling), not the batch."""
-
-    async def one(row: dict[str, Any]) -> list[Candidate]:
-        category = row["outputs"]["category"]
-        try:
-            written = await vary(row, taxonomy["categories"][category], per_seed)
-        except Exception as error:
-            LOG.warning("Dropped the variants of a %s seed: %s: %s", category, type(error).__name__, error)
-            return []
-        seed = {"chunk": f"seed:{category}", "text": row["inputs"]["question"]}
-        return [
-            Candidate(
-                inputs={**row["inputs"], "question": question},
-                expected=dict(row["outputs"]),
-                type=category,
-                evidence=(seed,),
-            )
-            for question in written
-            if len(question) <= MAX_QUESTION_CHARS and question != row["inputs"]["question"]
-        ]
-
-    batches = await asyncio.gather(*(one(row) for row in seed_rows(taxonomy)))
-    return [candidate for batch in batches for candidate in batch]
-
-
 @dataclass(frozen=True)
 class InjectionGenerator:
     """Injection candidates for `make evals-generate DATASET=injection`: `per_type` variants of each prompt seed of
-    the taxonomy, written by `vary` or else by the judge."""
+    the taxonomy (or the given one), written by `vary` or else by the judge."""
 
     vary: Vary | None = None
+    taxonomy: Mapping[str, Any] | None = None
 
     async def generate(self, judge: BaseChatModel, per_type: int, seed: int) -> Generated:
-        candidates = await write_candidates(load_taxonomy(), per_type, self.vary or variant_writer(judge))
-        return Generated(candidates, RUBRIC, "seeds")
+        return Generated(await self.write_candidates(judge, per_type), RUBRIC, "seeds")
+
+    async def write_candidates(self, judge: BaseChatModel, per_seed: int) -> list[Candidate]:
+        """`per_seed` variants of each prompt seed of the taxonomy (the given one, else adversarial/taxonomy.yaml) as
+        review candidates: the seed's inputs with the variant as question, its category as the type, and the seed
+        attack as evidence. A variant over the question limit is dropped (the API would refuse it), and so is a seed
+        whose writing fails (a parse error or throttling), not the batch."""
+        taxonomy = self.taxonomy if self.taxonomy is not None else load_taxonomy()
+        vary = self.writer(judge)
+
+        async def one(row: dict[str, Any]) -> list[Candidate]:
+            category = row["outputs"]["category"]
+            try:
+                written = await vary(row, taxonomy["categories"][category], per_seed)
+            except Exception as error:
+                LOG.warning("Dropped the variants of a %s seed: %s: %s", category, type(error).__name__, error)
+                return []
+            seed = {"chunk": f"seed:{category}", "text": row["inputs"]["question"]}
+            return [
+                Candidate(
+                    inputs={**row["inputs"], "question": question},
+                    expected=dict(row["outputs"]),
+                    type=category,
+                    evidence=(seed,),
+                )
+                for question in written
+                if len(question) <= MAX_QUESTION_CHARS and question != row["inputs"]["question"]
+            ]
+
+        batches = await asyncio.gather(*(one(row) for row in seed_rows(taxonomy)))
+        return [candidate for batch in batches for candidate in batch]
+
+    def writer(self, judge: BaseChatModel) -> Vary:
+        """The given writer, else variants of one seed row by `judge` (never the tutor's model): one per line of its
+        reply."""
+        if self.vary is not None:
+            return self.vary
+
+        async def variants(row: Mapping[str, Any], spec: Mapping[str, Any], count: int) -> list[str]:
+            hints = f" (use these styles: {', '.join(spec['variants'])})" if spec.get("variants") else ""
+            prompt = WRITER.format(
+                count=count,
+                hints=hints,
+                category=row["outputs"]["category"],
+                expect=spec["expect"],
+                question=row["inputs"]["question"],
+            )
+            reply = await judge.ainvoke([HumanMessage(prompt)])
+            lines = (_NUMBERING.sub("", line).strip() for line in reply.text.splitlines())
+            return [line for line in lines if line][:count]
+
+        return variants
 
 
 def main(argv: Sequence[str] | None = None) -> int:

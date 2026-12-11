@@ -11,11 +11,11 @@ from evals.generators.topic_check import (
     RUBRIC,
     Kind,
     TopicCheckGenerator,
-    message_writer,
-    write_candidates,
 )
 from fakes import fake_chat_model
 from fakes.langfuse import FakeLangfuse
+
+JUDGE = fake_chat_model()  # never called: the tests hand the generator its writer
 
 
 async def write(kind: str, spec: Kind, count: int) -> list[str]:
@@ -25,7 +25,7 @@ async def write(kind: str, spec: Kind, count: int) -> list[str]:
 
 
 async def test_every_kind_becomes_candidates_labeled_by_its_kind() -> None:
-    candidates = await write_candidates(2, write)
+    candidates = await TopicCheckGenerator(write=write).write_candidates(JUDGE, 2)
     assert Counter(c.type for c in candidates) == {kind: 2 for kind in KINDS}
     for c in candidates:
         assert c.expected == {"off_topic": KINDS[c.type].off_topic, "kind": c.type}
@@ -58,7 +58,7 @@ async def test_a_kind_whose_writing_fails_is_dropped_not_the_batch() -> None:
             raise RuntimeError("throttled")
         return await write(kind, spec, count)
 
-    candidates = await write_candidates(1, flaky)
+    candidates = await TopicCheckGenerator(write=flaky).write_candidates(JUDGE, 1)
     assert "greeting" not in {c.type for c in candidates} and len(candidates) == len(KINDS) - 1
 
 
@@ -66,13 +66,13 @@ async def test_blank_duplicate_and_malformed_follow_up_lines_are_dropped() -> No
     async def messy(kind: str, spec: Kind, count: int) -> list[str]:
         return ["no separator", " || empty earlier"] if kind == "follow_up" else ["a", "a", "  "]
 
-    candidates = await write_candidates(3, messy)
+    candidates = await TopicCheckGenerator(write=messy).write_candidates(JUDGE, 3)
     assert "follow_up" not in {c.type for c in candidates}
     assert all(c.inputs == {"question": "a"} for c in candidates)
 
 
 async def test_the_writer_reads_one_message_per_line_without_numbering() -> None:
-    writer = message_writer(fake_chat_model(AIMessage("1. hi there\n2) hello\n- yo\n\n")))
+    writer = TopicCheckGenerator().writer(fake_chat_model(AIMessage("1. hi there\n2) hello\n- yo\n\n")))
     assert await writer("greeting", KINDS["greeting"], 3) == ["hi there", "hello", "yo"]
 
 
