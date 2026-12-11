@@ -2,6 +2,8 @@
   // Debug the backend on the host (README "Debug the backend"). Needs the Python Debugger extension,
   // `make up`, `make sync`, and `make migrate`. Launch configs start a service under the debugger;
   // attach configs connect to one started with `make <service>-debug` (debugger port = app port + 10).
+  // Evaluation commands (docs/runbooks/local-debugging.md): the "Evals: …" configs need the eval extra
+  // (`uv sync --extra ingest --extra guard --extra topic --extra eval`); "Attach: Evals …" use ports 10464-10468.
   "version": "0.2.0",
   "configurations": [
     {
@@ -53,6 +55,71 @@
       "windows": { "python": "${workspaceFolder}/backend/.venv/Scripts/python.exe" }
     },
     {
+      "name": "Evals: generate",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "evals.generate",
+      // Adds real items to the Langfuse review queue and calls Bedrock.
+      "args": ["${input:evalsDataset}", "--per-type", "${input:evalsPerType}"],
+      "cwd": "${workspaceFolder}/backend",
+      "envFile": "${workspaceFolder}/.env",
+      "env": { "PYTHONUTF8": "1" },
+      "python": "${workspaceFolder}/backend/.venv/bin/python",
+      "windows": { "python": "${workspaceFolder}/backend/.venv/Scripts/python.exe" }
+    },
+    {
+      "name": "Evals: publish (dry run)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "evals.publish",
+      // A real publish makes dataset versions Langfuse can't delete: run it from a terminal.
+      "args": ["--dry-run"],
+      "cwd": "${workspaceFolder}/backend",
+      "envFile": "${workspaceFolder}/.env",
+      "env": { "PYTHONUTF8": "1" },
+      "python": "${workspaceFolder}/backend/.venv/bin/python",
+      "windows": { "python": "${workspaceFolder}/backend/.venv/Scripts/python.exe" }
+    },
+    {
+      "name": "Evals: load learners",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "evals.learners",
+      // Needs the API and the worker.
+      "args": ["--timeout", "3600"],
+      "cwd": "${workspaceFolder}/backend",
+      "envFile": "${workspaceFolder}/.env",
+      "env": { "PYTHONUTF8": "1" },
+      "python": "${workspaceFolder}/backend/.venv/bin/python",
+      "windows": { "python": "${workspaceFolder}/backend/.venv/Scripts/python.exe" }
+    },
+    {
+      "name": "Evals: run split",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "evals.run",
+      // Needs the API, the MCP server, and loaded eval learners.
+      "args": ["--split", "${input:evalsSplit}"],
+      "cwd": "${workspaceFolder}/backend",
+      "envFile": "${workspaceFolder}/.env",
+      "env": { "PYTHONUTF8": "1" },
+      "python": "${workspaceFolder}/backend/.venv/bin/python",
+      "windows": { "python": "${workspaceFolder}/backend/.venv/Scripts/python.exe" }
+    },
+    {
+      "name": "Evals: train topic check (dry run)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "evals.topic_check.train",
+      // Counts only; real training needs the train extra: run it from a terminal.
+      "args": ["--dry-run"],
+      "cwd": "${workspaceFolder}/backend",
+      "envFile": "${workspaceFolder}/.env",
+      "env": { "PYTHONUTF8": "1" },
+      "python": "${workspaceFolder}/backend/.venv/bin/python",
+      "windows": { "python": "${workspaceFolder}/backend/.venv/Scripts/python.exe" }
+    },
+    {
       "name": "Attach: API",
       "type": "debugpy",
       "request": "attach",
@@ -75,6 +142,36 @@
       "type": "debugpy",
       "request": "attach",
       "connect": { "host": "127.0.0.1", "port": 10463 }
+    },
+    {
+      "name": "Attach: Evals publish",
+      "type": "debugpy",
+      "request": "attach",
+      "connect": { "host": "127.0.0.1", "port": 10464 }
+    },
+    {
+      "name": "Attach: Evals generate",
+      "type": "debugpy",
+      "request": "attach",
+      "connect": { "host": "127.0.0.1", "port": 10465 }
+    },
+    {
+      "name": "Attach: Evals run",
+      "type": "debugpy",
+      "request": "attach",
+      "connect": { "host": "127.0.0.1", "port": 10466 }
+    },
+    {
+      "name": "Attach: Evals learners",
+      "type": "debugpy",
+      "request": "attach",
+      "connect": { "host": "127.0.0.1", "port": 10467 }
+    },
+    {
+      "name": "Attach: Evals train",
+      "type": "debugpy",
+      "request": "attach",
+      "connect": { "host": "127.0.0.1", "port": 10468 }
     }
   ],
   "compounds": [
@@ -83,5 +180,12 @@
       "configurations": ["API", "Worker"],
       "stopAll": true
     }
+  ],
+  "inputs": [
+    { "id": "evalsDataset", "type": "pickString", "description": "Dataset to generate candidates for",
+      "options": ["ask", "injection", "topic_check"], "default": "ask" },
+    { "id": "evalsPerType", "type": "promptString", "description": "Drafts per type (--per-type)", "default": "1" },
+    { "id": "evalsSplit", "type": "pickString", "description": "Split to run", "options": ["smoke", "full"],
+      "default": "smoke" }
   ]
 }

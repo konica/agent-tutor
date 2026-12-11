@@ -174,7 +174,7 @@ Backend debug runs don't reload. Press Ctrl+C in the service's terminal, run the
 
 ## Debug the evaluation commands
 
-The evaluation code lives in `backend/evals/` (see its [README](../../backend/evals/README.md)). Its commands differ from the services: each one **runs once and exits**. So they start with `--wait-for-client`, and nothing happens until you attach.
+The evaluation code lives in `backend/evals/` (see its [README](../../backend/evals/README.md)). Its commands differ from the services: each one **runs once and exits**. So either let VS Code start it (F5), or start it with `--wait-for-client`, and nothing happens until you attach.
 
 ### How evaluation works
 
@@ -329,19 +329,27 @@ sequenceDiagram
 - Have valid AWS credentials for Bedrock. Generating, loading learners and running a split cost money.
 - Do the one-time setup under [Before you start](#before-you-start).
 
-### Attach configs
+### Debug configs
 
-Add the ones you're missing to `configurations` in `.vscode/launch.json`:
+`.vscode/launch.json` has two configs for each command. Use one or the other:
 
-```json
-{ "name": "Attach: Evals publish", "type": "debugpy", "request": "attach", "connect": { "host": "127.0.0.1", "port": 10464 } },
-{ "name": "Attach: Evals generate", "type": "debugpy", "request": "attach", "connect": { "host": "127.0.0.1", "port": 10465 } },
-{ "name": "Attach: Evals run", "type": "debugpy", "request": "attach", "connect": { "host": "127.0.0.1", "port": 10466 } },
-{ "name": "Attach: Evals learners", "type": "debugpy", "request": "attach", "connect": { "host": "127.0.0.1", "port": 10467 } },
-{ "name": "Attach: Evals train", "type": "debugpy", "request": "attach", "connect": { "host": "127.0.0.1", "port": 10468 } }
+| Command | Press F5 (VS Code starts it) | Run it yourself, then attach | Port |
+|---|---|---|---|
+| Generate | **Evals: generate** (asks for the dataset and count) | **Attach: Evals generate** | 10465 |
+| Publish | **Evals: publish (dry run)** | **Attach: Evals publish** | 10464 |
+| Load learners | **Evals: load learners** | **Attach: Evals learners** | 10467 |
+| Run a split | **Evals: run split** (asks for the split) | **Attach: Evals run** | 10466 |
+| Train the topic check | **Evals: train topic check (dry run)** | **Attach: Evals train** | 10468 |
+
+The **Evals: …** configs use `backend/.venv`, which needs the `eval` extra. Install it once, and again after `make sync`, which removes it:
+
+```powershell
+cd backend; uv sync --extra ingest --extra guard --extra topic --extra eval
 ```
 
-### The commands
+A real publish or training run is left to the terminal.
+
+### Attach from a terminal
 
 Set your breakpoints, run the command from the repository root, then pick its attach config and press F5.
 
