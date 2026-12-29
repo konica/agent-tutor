@@ -1,15 +1,14 @@
 """What the first-pages step learns about a content, and its work key (PRD §9.2 steps 4 and 6, §9.9, D22).
 
-The payload comes from a model reading untrusted page text, so every field is checked here and any bad field
-rejects the whole payload, except the optional `doi` and `year`: an invalid one becomes None and the rest is kept
-(`dropped_optional_fields` names them). Error messages name the field, never its value.
+The fields come from a model reading untrusted page text (the describer's schema has checked their types), so every
+one is checked here and any bad field rejects the whole description, except the optional `doi` and `year`: an invalid
+one becomes None and the rest is kept. Error messages name the field, never its value.
 """
 
 import re
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
 
 from smart_tutor.knowledge.domain.errors import InvalidDescriptionError
 
@@ -39,30 +38,32 @@ class DocumentDescription:
         return work_key(self.doi, self.title, self.year)
 
 
-def parse_description(payload: Mapping[str, Any]) -> DocumentDescription:
-    """The checked arguments of a describe_document tool call; raises InvalidDescriptionError on any bad field."""
-    title = _text(payload.get("title"), "title", MAX_TITLE)
+def parse_description(
+    *,
+    title: str,
+    authors: Sequence[str],
+    year: int | None,
+    doi: str | None,
+    summary: str,
+    proposed_subject_names: Sequence[str],
+) -> DocumentDescription:
+    """The checked and cleaned fields of a describe_document call; raises InvalidDescriptionError on any bad one."""
+    title = _text(title, "title", MAX_TITLE)
     if not normalize_title(title):
         raise InvalidDescriptionError("title has no letters or digits")
-    authors = _texts(payload.get("authors"), "authors", MAX_AUTHOR)
     if len(authors) > MAX_AUTHORS:
         raise InvalidDescriptionError(f"authors has more than {MAX_AUTHORS} names")
-    names = _texts(payload.get("proposed_subject_names"), "proposed_subject_names", MAX_SUBJECT_NAME)
+    names = tuple(_text(name, "proposed_subject_names", MAX_SUBJECT_NAME) for name in proposed_subject_names)
     if len(names) != PROPOSED_SUBJECTS or len({n.casefold() for n in names}) != PROPOSED_SUBJECTS:
         raise InvalidDescriptionError(f"proposed_subject_names needs {PROPOSED_SUBJECTS} distinct names")
     return DocumentDescription(
         title=title,
-        authors=tuple(authors),
-        year=_optional(_year, payload.get("year")),
-        doi=_optional(_doi, payload.get("doi")),
-        summary=_text(payload.get("summary"), "summary", MAX_SUMMARY),
-        proposed_subject_names=tuple(names),
+        authors=tuple(_text(author, "authors", MAX_AUTHOR) for author in authors),
+        year=year if year is not None and MIN_YEAR <= year <= MAX_YEAR else None,
+        doi=_doi_or_none(doi),
+        summary=_text(summary, "summary", MAX_SUMMARY),
+        proposed_subject_names=names,
     )
-
-
-def dropped_optional_fields(payload: Mapping[str, Any]) -> list[str]:
-    """The optional fields (`year`, `doi`) whose value is present but invalid, so parse_description left them out."""
-    return [field for field, check in (("year", _year), ("doi", _doi)) if _is_invalid(check, payload.get(field))]
 
 
 def normalize_doi(raw: str) -> str:
@@ -87,48 +88,18 @@ def work_key(doi: str | None, title: str, year: int | None) -> str:
     return f"title:{normalize_title(title)}:{'' if year is None else year}"
 
 
-def _text(value: Any, field: str, limit: int) -> str:
-    if not isinstance(value, str):
-        raise InvalidDescriptionError(f"{field} must be text")
+def _text(value: str, field: str, limit: int) -> str:
     cleaned = " ".join(_CONTROL.sub(" ", value).split())
     if not cleaned or len(cleaned) > limit:
         raise InvalidDescriptionError(f"{field} must be 1 to {limit} characters")
     return cleaned
 
 
-def _texts(value: Any, field: str, limit: int) -> list[str]:
-    if not isinstance(value, list):
-        raise InvalidDescriptionError(f"{field} must be a list")
-    return [_text(item, field, limit) for item in value]
-
-
-def _optional(check: Callable[[Any], Any], value: Any) -> Any:
-    """`check(value)`, or None when the optional value is invalid."""
-    try:
-        return check(value)
-    except InvalidDescriptionError:
-        return None
-
-
-def _is_invalid(check: Callable[[Any], Any], value: Any) -> bool:
-    try:
-        check(value)
-    except InvalidDescriptionError:
-        return True
-    return False
-
-
-def _year(value: Any) -> int | None:
+def _doi_or_none(value: str | None) -> str | None:
+    """The normalized DOI, or None when it is absent or isn't a DOI."""
     if value is None:
         return None
-    if isinstance(value, bool) or not isinstance(value, int) or not MIN_YEAR <= value <= MAX_YEAR:
-        raise InvalidDescriptionError(f"year must be a whole number from {MIN_YEAR} to {MAX_YEAR}")
-    return value
-
-
-def _doi(value: Any) -> str | None:
-    if value is None:
+    try:
+        return normalize_doi(value)
+    except InvalidDescriptionError:
         return None
-    if not isinstance(value, str):
-        raise InvalidDescriptionError("doi must be text")
-    return normalize_doi(value) if value.strip() else None

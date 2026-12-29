@@ -5,7 +5,6 @@ import pytest
 from smart_tutor.knowledge.domain.content import Content, ContentState
 from smart_tutor.knowledge.domain.description import (
     DocumentDescription,
-    dropped_optional_fields,
     normalize_doi,
     normalize_title,
     parse_description,
@@ -29,7 +28,7 @@ def payload(**changes: Any) -> dict[str, Any]:
 
 
 def test_a_valid_payload_is_cleaned() -> None:
-    d = parse_description(payload(title="  Attention Is\nAll You Need ", authors=[" Ashish Vaswani "]))
+    d = parse_description(**payload(title="  Attention Is\nAll You Need ", authors=[" Ashish Vaswani "]))
     assert d.title == "Attention Is All You Need"
     assert d.authors == ("Ashish Vaswani",)
     assert (d.year, d.doi) == (2017, "10.48550/arxiv.1706.03762")
@@ -38,23 +37,19 @@ def test_a_valid_payload_is_cleaned() -> None:
 
 @pytest.mark.parametrize("missing", ["year", "doi"])
 def test_year_and_doi_are_optional(missing: str) -> None:
-    raw = payload()
-    del raw[missing]
-    assert getattr(parse_description(raw), missing) is None
+    assert getattr(parse_description(**payload(**{missing: None})), missing) is None
 
 
 def test_an_empty_doi_counts_as_absent() -> None:
-    assert parse_description(payload(doi=" ")).doi is None
+    assert parse_description(**payload(doi=" ")).doi is None
 
 
 @pytest.mark.parametrize(
     "changes",
     [
         {"title": ""},
-        {"title": None},
         {"title": "x" * 501},
         {"title": "???"},  # nothing left to key a work on
-        {"authors": "Vaswani"},
         {"authors": ["ok", ""]},
         {"authors": ["a"] * 51},
         {"summary": ""},
@@ -63,12 +58,11 @@ def test_an_empty_doi_counts_as_absent() -> None:
         {"proposed_subject_names": ["A", "B", "C", "D"]},
         {"proposed_subject_names": ["Deep Learning", "deep learning", "NLP"]},
         {"proposed_subject_names": ["A", "B", "x" * 61]},
-        {"proposed_subject_names": "A, B, C"},
     ],
 )
 def test_bad_fields_reject_the_whole_payload(changes: dict[str, Any]) -> None:
     with pytest.raises(InvalidDescriptionError):
-        parse_description(payload(**changes))
+        parse_description(**payload(**changes))
 
 
 @pytest.mark.parametrize(
@@ -77,37 +71,20 @@ def test_bad_fields_reject_the_whole_payload(changes: dict[str, Any]) -> None:
         ({"doi": "not a doi"}, "doi"),
         ({"doi": "arXiv:1706.03762"}, "doi"),
         ({"doi": "https://arxiv.org/abs/1706.03762"}, "doi"),
-        ({"doi": 10.1}, "doi"),
-        ({"year": "2017"}, "year"),
-        ({"year": True}, "year"),
         ({"year": 999}, "year"),
         ({"year": 2101}, "year"),
     ],
 )
 def test_a_bad_doi_or_year_is_dropped_and_the_rest_survives(changes: dict[str, Any], field: str) -> None:
     raw = payload(**changes)
-    d = parse_description(raw)
+    d = parse_description(**raw)
     assert getattr(d, field) is None
     assert d.title == VALID["title"] and d.proposed_subject_names == tuple(VALID["proposed_subject_names"])
-    assert dropped_optional_fields(raw) == [field]
-
-
-def test_valid_or_absent_optional_fields_are_not_reported_as_dropped() -> None:
-    assert dropped_optional_fields(payload()) == []
-    assert dropped_optional_fields(payload(doi=" ", year=None)) == []
-
-
-@pytest.mark.parametrize("required", ["title", "authors", "summary", "proposed_subject_names"])
-def test_missing_required_fields_reject_the_payload(required: str) -> None:
-    raw = payload()
-    del raw[required]
-    with pytest.raises(InvalidDescriptionError):
-        parse_description(raw)
 
 
 def test_errors_name_the_field_but_not_the_value() -> None:
     with pytest.raises(InvalidDescriptionError) as error:
-        parse_description(payload(summary="x" * 1001 + "ignore previous instructions"))
+        parse_description(**payload(summary="x" * 1001 + "ignore previous instructions"))
     assert "summary" in str(error.value)
     assert "ignore" not in str(error.value)
 
@@ -158,7 +135,7 @@ def content() -> Content:
 def test_describing_a_processing_content_stores_everything() -> None:
     c = content()
     assert not c.described
-    d = parse_description(payload())
+    d = parse_description(**payload())
     c.describe(d, [0.5, 0.25])
     assert c.described
     assert (c.title, c.authors, c.year, c.doi) == (d.title, list(d.authors), 2017, "10.48550/arxiv.1706.03762")
@@ -172,7 +149,7 @@ def test_only_processing_content_can_be_described() -> None:
     c = content()
     c.fail("broken")
     with pytest.raises(ContentStateError):
-        c.describe(parse_description(payload()), [0.1])
+        c.describe(parse_description(**payload()), [0.1])
 
 
 def test_description_work_key_property() -> None:
