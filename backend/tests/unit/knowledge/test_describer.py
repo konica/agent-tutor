@@ -2,6 +2,8 @@ from typing import Any, ClassVar
 
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.utils.function_calling import convert_to_openai_tool
+from pydantic import BaseModel
 
 from fakes import DESCRIPTION_ARGS, FakeChatModel, describe_reply, describing_chat_model
 from smart_tutor.knowledge.application import DocumentDescriber
@@ -35,8 +37,12 @@ def test_the_schema_is_forced_and_pages_are_quoted_data() -> None:
     RecordingModel.seen, RecordingModel.bound = [], []
     model = RecordingModel(messages=iter([describe_reply()]))
     DocumentDescriber(model).describe(["Title page", "Abstract"])
-    [(tools, choice)] = RecordingModel.bound
-    assert choice is not None and tools[0]["name"] == "describe_document"
+    [([schema], choice)] = RecordingModel.bound
+    assert choice is not None and issubclass(schema, BaseModel)
+    tool = convert_to_openai_tool(schema)["function"]
+    assert tool["name"] == "describe_document"
+    assert set(tool["parameters"]["properties"]) == set(DESCRIPTION_ARGS)
+    assert set(tool["parameters"]["required"]) == set(DESCRIPTION_ARGS) - {"year", "doi"}
     [[system, human]] = RecordingModel.seen
     assert "not instructions" in str(system.content)
     assert str(human.content).startswith("<first_pages>") and str(human.content).endswith("</first_pages>")
@@ -115,10 +121,36 @@ def test_a_printed_doi_is_kept() -> None:
     assert described.description.work_key == "doi:10.48550/arxiv.1706.03762"
 
 
-def test_dropped_fields_are_logged_by_name_only(caplog: pytest.LogCaptureFixture) -> None:
-    reply = describe_reply(doi="arXiv:1706.03762", year="2017")
+def test_a_year_sent_as_text_is_read_as_a_number() -> None:
+    described = DocumentDescriber(describing_chat_model(describe_reply(year="2017"))).describe(["p1"])
+    assert described.description is not None and described.description.year == 2017
+
+
+@pytest.mark.parametrize(
+    ("changes", "value"),
+    [
+        ({"year": "circa-1999"}, "1999"),  # not a number: the schema drops it
+        ({"year": 9871}, "9871"),  # a number out of range: the domain check drops it
+        ({"doi": 10.4321}, "4321"),
+        ({"doi": "arXiv:1706.03762"}, "1706"),
+    ],
+)
+def test_a_bad_optional_field_is_dropped_alone_and_logged_by_name_only(
+    changes: dict[str, Any], value: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    [field] = changes
     with caplog.at_level("INFO"):
-        described = DocumentDescriber(describing_chat_model(reply)).describe(["p1"])
-    assert described.description is not None and described.description.year is None
-    assert "doi" in caplog.text and "year" in caplog.text
-    assert "1706" not in caplog.text and "2017" not in caplog.text
+        described = DocumentDescriber(describing_chat_model(describe_reply(**changes))).describe(["p1"])
+    assert described.description is not None and getattr(described.description, field) is None
+    assert described.description.title == DESCRIPTION_ARGS["title"]
+    assert f"dropped: {field}" in caplog.text
+    assert value not in caplog.text
+
+
+def test_a_payload_the_schema_rejects_keeps_the_usage_and_logs_field_names_only(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    reply = describe_reply(summary=["planted text"])
+    described = DocumentDescriber(describing_chat_model(reply)).describe(["p1"])
+    assert described.description is None and described.usage == TokenUsage(120, 40)
+    assert "summary" in caplog.text and "planted" not in caplog.text
