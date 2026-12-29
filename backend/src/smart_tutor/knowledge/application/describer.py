@@ -25,7 +25,6 @@ from pydantic import (
 from smart_tutor.knowledge.domain.description import (
     PROPOSED_SUBJECTS,
     DocumentDescription,
-    dropped_optional_fields,
     parse_description,
 )
 from smart_tutor.knowledge.domain.errors import InvalidDescriptionError
@@ -44,7 +43,7 @@ def _none_if_invalid(value: Any, check: ValidatorFunctionWrapHandler, info: Vali
     try:
         return check(value)
     except ValidationError:
-        logger.info("describe_document optional fields dropped: %s", info.field_name)
+        logger.info("describe_document optional field dropped: %s", info.field_name)
         return None
 
 
@@ -124,16 +123,12 @@ class DocumentDescriber:
         if parsed is None:
             logger.warning("no describe_document output (%s); storing no description", _reason(reply["parsing_error"]))
             return Described(None, usage)
-        args = parsed.model_dump()
         try:
-            description = parse_description(args)
+            description = parse_description(parsed.model_dump())
         except InvalidDescriptionError as error:
             logger.warning("describe_document payload rejected: %s", error)
             return Described(None, usage)
-        dropped = dropped_optional_fields(args)
         if description.doi and description.doi not in "\n".join(first_pages).lower():
             description = replace(description, doi=None)  # the prompt says "only if printed"; this guards a made-up DOI
-            dropped.append("doi")
-        if dropped:
-            logger.info("describe_document optional fields dropped: %s", ", ".join(dropped))
+            logger.info("describe_document doi dropped: not printed in the pages")
         return Described(description, usage)

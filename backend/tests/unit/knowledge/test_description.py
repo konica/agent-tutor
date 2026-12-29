@@ -5,7 +5,6 @@ import pytest
 from smart_tutor.knowledge.domain.content import Content, ContentState
 from smart_tutor.knowledge.domain.description import (
     DocumentDescription,
-    dropped_optional_fields,
     normalize_doi,
     normalize_title,
     parse_description,
@@ -89,12 +88,6 @@ def test_a_bad_doi_or_year_is_dropped_and_the_rest_survives(changes: dict[str, A
     d = parse_description(raw)
     assert getattr(d, field) is None
     assert d.title == VALID["title"] and d.proposed_subject_names == tuple(VALID["proposed_subject_names"])
-    assert dropped_optional_fields(raw) == [field]
-
-
-def test_valid_or_absent_optional_fields_are_not_reported_as_dropped() -> None:
-    assert dropped_optional_fields(payload()) == []
-    assert dropped_optional_fields(payload(doi=" ", year=None)) == []
 
 
 @pytest.mark.parametrize("required", ["title", "authors", "summary", "proposed_subject_names"])

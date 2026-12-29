@@ -105,8 +105,11 @@ def test_the_first_of_two_describe_calls_is_used() -> None:
     assert described.description.title == DESCRIPTION_ARGS["title"]
 
 
-def test_a_doi_that_is_not_printed_in_the_pages_is_dropped() -> None:
-    described = DocumentDescriber(describing_chat_model()).describe(["Attention Is All You Need", "no identifier here"])
+def test_a_doi_that_is_not_printed_in_the_pages_is_dropped(caplog: pytest.LogCaptureFixture) -> None:
+    pages = ["Attention Is All You Need", "no identifier here"]
+    with caplog.at_level("INFO"):
+        described = DocumentDescriber(describing_chat_model()).describe(pages)
+    assert "doi dropped" in caplog.text and "1706" not in caplog.text
     assert described.description is not None
     assert described.description.doi is None
     assert described.description.work_key.startswith("title:")
@@ -129,13 +132,11 @@ def test_a_year_sent_as_text_is_read_as_a_number() -> None:
 @pytest.mark.parametrize(
     ("changes", "value"),
     [
-        ({"year": "circa-1999"}, "1999"),  # not a number: the schema drops it
-        ({"year": 9871}, "9871"),  # a number out of range: the domain check drops it
+        ({"year": "circa-1999"}, "1999"),
         ({"doi": 10.4321}, "4321"),
-        ({"doi": "arXiv:1706.03762"}, "1706"),
     ],
 )
-def test_a_bad_optional_field_is_dropped_alone_and_logged_by_name_only(
+def test_an_optional_field_of_the_wrong_type_is_dropped_alone_and_logged_by_name_only(
     changes: dict[str, Any], value: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     [field] = changes
@@ -145,6 +146,14 @@ def test_a_bad_optional_field_is_dropped_alone_and_logged_by_name_only(
     assert described.description.title == DESCRIPTION_ARGS["title"]
     assert f"dropped: {field}" in caplog.text
     assert value not in caplog.text
+
+
+@pytest.mark.parametrize("changes", [{"year": 9871}, {"doi": "arXiv:1706.03762"}])
+def test_an_optional_field_breaking_a_domain_rule_is_dropped_alone(changes: dict[str, Any]) -> None:
+    [field] = changes
+    described = DocumentDescriber(describing_chat_model(describe_reply(**changes))).describe(["p1"])
+    assert described.description is not None and getattr(described.description, field) is None
+    assert described.description.title == DESCRIPTION_ARGS["title"]
 
 
 def test_a_payload_the_schema_rejects_keeps_the_usage_and_logs_field_names_only(
