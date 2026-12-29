@@ -639,14 +639,12 @@ def test_search_orders_nearest_first_and_limits_to_k(engine: Engine) -> None:
 
 def description() -> DocumentDescription:
     return parse_description(
-        {
-            "title": "Attention Is All You Need",
-            "authors": ["Ashish Vaswani", "Noam Shazeer"],
-            "year": 2017,
-            "doi": "10.5555/3295222.3295349",
-            "summary": "Introduces the Transformer, a model built on attention alone.",
-            "proposed_subject_names": ["Machine learning", "Natural language processing", "Neural networks"],
-        }
+        title="Attention Is All You Need",
+        authors=["Ashish Vaswani", "Noam Shazeer"],
+        year=2017,
+        doi="10.5555/3295222.3295349",
+        summary="Introduces the Transformer, a model built on attention alone.",
+        proposed_subject_names=["Machine learning", "Natural language processing", "Neural networks"],
     )
 
 

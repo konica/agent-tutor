@@ -124,7 +124,14 @@ class DocumentDescriber:
             logger.warning("no describe_document output (%s); storing no description", _reason(reply["parsing_error"]))
             return Described(None, usage)
         try:
-            description = parse_description(parsed.model_dump())
+            description = parse_description(
+                title=parsed.title,
+                authors=parsed.authors,
+                year=parsed.year,
+                doi=parsed.doi,
+                summary=parsed.summary,
+                proposed_subject_names=parsed.proposed_subject_names,
+            )
         except InvalidDescriptionError as error:
             logger.warning("describe_document payload rejected: %s", error)
             return Described(None, usage)

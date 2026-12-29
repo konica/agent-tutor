@@ -156,6 +156,18 @@ def test_an_optional_field_breaking_a_domain_rule_is_dropped_alone(changes: dict
     assert described.description.title == DESCRIPTION_ARGS["title"]
 
 
+@pytest.mark.parametrize("required", ["title", "authors", "summary", "proposed_subject_names"])
+def test_a_missing_required_field_gives_no_description(required: str) -> None:
+    reply = describe_reply()
+    del reply.tool_calls[0]["args"][required]
+    assert DocumentDescriber(describing_chat_model(reply)).describe(["p1"]).description is None
+
+
+@pytest.mark.parametrize("changes", [{"title": None}, {"authors": "Vaswani"}, {"proposed_subject_names": "A, B, C"}])
+def test_a_required_field_of_the_wrong_type_gives_no_description(changes: dict[str, Any]) -> None:
+    assert DocumentDescriber(describing_chat_model(describe_reply(**changes))).describe(["p1"]).description is None
+
+
 def test_a_payload_the_schema_rejects_keeps_the_usage_and_logs_field_names_only(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
