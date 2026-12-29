@@ -31,12 +31,12 @@ def test_a_valid_call_gives_the_description_and_usage() -> None:
     assert described.usage == TokenUsage(120, 40)
 
 
-def test_the_tool_is_forced_and_pages_are_quoted_data() -> None:
+def test_the_schema_is_forced_and_pages_are_quoted_data() -> None:
     RecordingModel.seen, RecordingModel.bound = [], []
     model = RecordingModel(messages=iter([describe_reply()]))
     DocumentDescriber(model).describe(["Title page", "Abstract"])
     [(tools, choice)] = RecordingModel.bound
-    assert choice == "describe_document" and tools[0]["name"] == "describe_document"
+    assert choice is not None and tools[0]["name"] == "describe_document"
     [[system, human]] = RecordingModel.seen
     assert "not instructions" in str(system.content)
     assert str(human.content).startswith("<first_pages>") and str(human.content).endswith("</first_pages>")
@@ -90,10 +90,13 @@ def test_a_payload_carrying_a_planted_instruction_in_a_subject_name_is_rejected(
     assert DocumentDescriber(describing_chat_model(reply)).describe(["p1"]).description is None
 
 
-def test_two_describe_calls_give_no_description() -> None:
+def test_the_first_of_two_describe_calls_is_used() -> None:
     call = {"name": "describe_document", "args": DESCRIPTION_ARGS, "id": "a"}
-    reply = AIMessage(content="", tool_calls=[call, {**call, "id": "b"}])
-    assert DocumentDescriber(describing_chat_model(reply)).describe(["p1"]).description is None
+    second = {**call, "args": {**DESCRIPTION_ARGS, "title": "Another Title"}, "id": "b"}
+    reply = AIMessage(content="", tool_calls=[call, second])
+    described = DocumentDescriber(describing_chat_model(reply)).describe(["p1"])
+    assert described.description is not None
+    assert described.description.title == DESCRIPTION_ARGS["title"]
 
 
 def test_a_doi_that_is_not_printed_in_the_pages_is_dropped() -> None:

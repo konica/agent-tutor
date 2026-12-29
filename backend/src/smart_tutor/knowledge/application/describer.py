@@ -1,7 +1,7 @@
-"""The first-pages step's model call: one `describe_document` tool call on the text of pages 1–2.
+"""The first-pages step's model call: a structured description (`describe_document`) of the text of pages 1–2.
 
 (PRD §9.2 step 4, §9.9.) Page text is untrusted (D7): it goes to the model as quoted data and the system prompt
-says to follow none of it. The tool call is validated in code; a reply without one valid call describes nothing.
+says to follow none of it. The output is validated in code; a reply without a valid description describes nothing.
 """
 
 import logging
@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel, LanguageModelInput
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import Runnable
 
 from smart_tutor.knowledge.domain.description import (
@@ -25,12 +25,13 @@ logger = logging.getLogger(__name__)
 
 FIRST_PAGES = 2
 MAX_PAGE_CHARS = 4_000  # per page; title pages are short, and this caps the cost of one call
-TOOL_NAME = "describe_document"
 # Any look-alike of our tag: `</first_pages>`, `< first_pages foo>`, or one cut off by the end of the page.
 _QUOTE_TAG = re.compile(r"<\s*/?\s*first_pages[^>]*(?:>|\Z)", re.IGNORECASE)
 
-DESCRIBE_DOCUMENT_TOOL: dict[str, Any] = {
-    "name": TOOL_NAME,
+# A dict, not a Pydantic class: Pydantic would reject the whole payload for one bad optional field, while
+# `parse_description` drops only that field.
+DESCRIPTION_SCHEMA: dict[str, Any] = {
+    "name": "describe_document",
     "description": "Record the details of the document whose first pages you were given.",
     "parameters": {
         "type": "object",
@@ -70,7 +71,7 @@ e.g. "Natural Language Processing\""""
 
 @dataclass(frozen=True)
 class Described:
-    description: DocumentDescription | None  # None: the reply had no single valid describe_document call
+    description: DocumentDescription | None  # None: the reply had no valid description
     usage: TokenUsage
 
 
@@ -91,18 +92,18 @@ def quoted_pages(pages: list[str]) -> str:
 
 class DocumentDescriber:
     def __init__(self, model: BaseChatModel) -> None:
-        self._model: Runnable[LanguageModelInput, AIMessage] = model.bind_tools(
-            [DESCRIBE_DOCUMENT_TOOL], tool_choice=TOOL_NAME
+        # include_raw: the raw reply carries the token usage.
+        self._model: Runnable[LanguageModelInput, Any] = model.with_structured_output(
+            DESCRIPTION_SCHEMA, include_raw=True
         )
 
     def describe(self, first_pages: list[str]) -> Described:
         reply = self._model.invoke([SystemMessage(SYSTEM_PROMPT), HumanMessage(quoted_pages(first_pages))])
-        usage = TokenUsage.from_usage_metadata(reply.usage_metadata)
-        calls = [call for call in reply.tool_calls if call["name"] == TOOL_NAME]
-        if len(calls) != 1:
-            logger.warning("the model made %d describe_document calls; storing no description", len(calls))
+        usage = TokenUsage.from_usage_metadata(reply["raw"].usage_metadata)
+        args = reply["parsed"]
+        if args is None:
+            logger.warning("the reply had no describe_document output; storing no description")
             return Described(None, usage)
-        args = calls[0]["args"]
         try:
             description = parse_description(args)
         except InvalidDescriptionError as error:
